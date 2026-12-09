@@ -1,0 +1,263 @@
+-- =====================================================================
+-- 월간 태블릿 점검 — 데이터베이스 구조 (테이블 4개, RLS, 함수)
+-- Supabase 대시보드 > SQL Editor 에 전체를 붙여 넣고 Run 하세요.
+-- 다시 실행해도 오류가 나지 않게 만들었습니다 (데이터는 지워지지 않음).
+-- =====================================================================
+
+-- ---------------------------------------------------------------------
+-- 1. 테이블
+-- ---------------------------------------------------------------------
+
+-- 학급
+create table if not exists public.classes (
+  id            uuid primary key default gen_random_uuid(),
+  grade         smallint not null check (grade between 1 and 3),
+  class_no      smallint not null check (class_no between 1 and 15),
+  homeroom_name text not null check (char_length(homeroom_name) between 1 and 20),
+  access_code   text not null check (access_code ~ '^[0-9]{4}$'),
+  created_at    timestamptz not null default now(),
+  unique (grade, class_no)
+);
+
+-- 점검 회차 (예: "2026년 12월")
+create table if not exists public.inspections (
+  id         uuid primary key default gen_random_uuid(),
+  title      text not null check (char_length(btrim(title)) between 1 and 30),
+  is_open    boolean not null default false,
+  created_at timestamptz not null default now()
+);
+
+-- 열린 회차는 동시에 하나만
+create unique index if not exists inspections_only_one_open
+  on public.inspections ((true)) where is_open;
+
+-- 학급 제출 (회차마다 학급당 하나)
+create table if not exists public.reports (
+  id            uuid primary key default gen_random_uuid(),
+  inspection_id uuid not null references public.inspections (id) on delete cascade,
+  class_id      uuid not null references public.classes (id) on delete cascade,
+  no_issue      boolean not null,
+  submitted_at  timestamptz not null default now(),
+  unique (inspection_id, class_id)
+);
+
+create index if not exists reports_class_id_idx on public.reports (class_id);
+
+-- 문제 기기
+-- 학번: 학년 1자리(1~3) + 반 2자리(01~15) + 번호 2자리(01~20)
+create table if not exists public.issues (
+  id            uuid primary key default gen_random_uuid(),
+  report_id     uuid not null references public.reports (id) on delete cascade,
+  student_no    text not null
+                check (student_no ~ '^[1-3](0[1-9]|1[0-5])(0[1-9]|1[0-9]|20)$'),
+  device        text not null check (device in ('tablet', 'pen', 'keyboard', 'case')),
+  kind          text not null check (kind in ('broken', 'lost', 'check')),
+  description   text not null check (char_length(description) between 1 and 200),
+  action_note   text not null default '' check (char_length(action_note) <= 200),
+  action_status text not null default 'received'
+                check (action_status in ('received', 'in_progress', 'done')),
+  created_at    timestamptz not null default now(),
+  updated_at    timestamptz not null default now()
+);
+
+create index if not exists issues_report_id_idx on public.issues (report_id);
+
+-- 문제 기기를 고칠 때마다 updated_at 자동 갱신
+create or replace function public.set_updated_at()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+  new.updated_at := now();
+  return new;
+end;
+$$;
+
+drop trigger if exists issues_set_updated_at on public.issues;
+create trigger issues_set_updated_at
+  before update on public.issues
+  for each row execute function public.set_updated_at();
+
+revoke execute on function public.set_updated_at() from public, anon, authenticated;
+
+-- ---------------------------------------------------------------------
+-- 2. 보안: RLS — 로그인한 관리자(authenticated)만 테이블을 읽고 쓴다.
+--    익명(anon)은 테이블에 직접 접근할 수 없다 (권한 + 정책 두 겹).
+-- ---------------------------------------------------------------------
+
+alter table public.classes     enable row level security;
+alter table public.inspections enable row level security;
+alter table public.reports     enable row level security;
+alter table public.issues      enable row level security;
+
+revoke all on table public.classes, public.inspections, public.reports, public.issues
+  from anon;
+
+grant select, insert, update, delete
+  on table public.classes, public.inspections, public.reports, public.issues
+  to authenticated;
+
+drop policy if exists "관리자만 접근" on public.classes;
+create policy "관리자만 접근" on public.classes
+  for all to authenticated using (true) with check (true);
+
+drop policy if exists "관리자만 접근" on public.inspections;
+create policy "관리자만 접근" on public.inspections
+  for all to authenticated using (true) with check (true);
+
+drop policy if exists "관리자만 접근" on public.reports;
+create policy "관리자만 접근" on public.reports
+  for all to authenticated using (true) with check (true);
+
+drop policy if exists "관리자만 접근" on public.issues;
+create policy "관리자만 접근" on public.issues
+  for all to authenticated using (true) with check (true);
+
+-- ---------------------------------------------------------------------
+-- 3. 담임 제출용 함수 (anon은 이 두 함수만 실행할 수 있다)
+-- ---------------------------------------------------------------------
+
+-- 제출 화면의 학급 목록: id, 학년, 반만 (학급 코드·담임 이름은 돌려주지 않음)
+create or replace function public.list_classes()
+returns table (id uuid, grade smallint, class_no smallint)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select c.id, c.grade, c.class_no
+  from public.classes c
+  order by c.grade, c.class_no;
+$$;
+
+-- 학급 점검 제출
+-- p_issues 예: [{"student_no":"20305","device":"tablet","kind":"broken","description":"화면 깨짐"}]
+-- 성공하면 {"grade":2,"class_no":3,"inspection_title":"2026년 12월","submitted_at":"...","issue_count":1}
+create or replace function public.submit_report(
+  p_class_id    uuid,
+  p_access_code text,
+  p_no_issue    boolean,
+  p_issues      jsonb default '[]'::jsonb
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_class        public.classes%rowtype;
+  v_inspection   public.inspections%rowtype;
+  v_issues       jsonb := coalesce(p_issues, '[]'::jsonb);
+  v_count        int;
+  v_prefix       text;
+  v_item         jsonb;
+  v_idx          int := 0;
+  v_student_no   text;
+  v_desc         text;
+  v_report_id    uuid;
+  v_submitted_at timestamptz;
+begin
+  -- 1) 학급 코드 확인 (학급이 없을 때와 코드가 틀릴 때 같은 문구)
+  if p_class_id is not null then
+    select * into v_class from public.classes where id = p_class_id;
+  end if;
+  if v_class.id is null or p_access_code is null
+     or v_class.access_code <> p_access_code then
+    raise exception '학급 코드가 맞지 않습니다.';
+  end if;
+
+  -- 2) 열린 회차 확인
+  select * into v_inspection from public.inspections where is_open limit 1;
+  if v_inspection.id is null then
+    raise exception '지금은 제출 기간이 아닙니다. 담당 선생님께 문의해 주세요.';
+  end if;
+
+  -- 3) 이상 없음 / 문제 기기 건수 확인
+  if p_no_issue is null then
+    raise exception '"이상 없음" 또는 "문제 있음"을 골라 주세요.';
+  end if;
+  if jsonb_typeof(v_issues) <> 'array' then
+    raise exception '문제 기기 목록 형식이 올바르지 않습니다.';
+  end if;
+  v_count := jsonb_array_length(v_issues);
+  if p_no_issue and v_count > 0 then
+    raise exception '"이상 없음"으로 제출할 때는 문제 기기를 넣을 수 없습니다.';
+  end if;
+  if not p_no_issue and v_count = 0 then
+    raise exception '문제 기기를 1건 이상 입력해 주세요.';
+  end if;
+  if v_count > 50 then
+    raise exception '문제 기기는 한 번에 50건까지 제출할 수 있습니다.';
+  end if;
+
+  -- 4) 문제 기기 하나씩 확인
+  v_prefix := v_class.grade::text || lpad(v_class.class_no::text, 2, '0');
+
+  for v_item in select value from jsonb_array_elements(v_issues) loop
+    v_idx := v_idx + 1;
+
+    if jsonb_typeof(v_item) <> 'object' then
+      raise exception '%번째 문제 기기 형식이 올바르지 않습니다.', v_idx;
+    end if;
+
+    v_student_no := coalesce(v_item ->> 'student_no', '');
+    if v_student_no !~ '^[0-9]{5}$' then
+      raise exception '%번째 문제 기기: 학번은 숫자 5자리로 입력해 주세요.', v_idx;
+    end if;
+    if left(v_student_no, 3) <> v_prefix
+       or right(v_student_no, 2)::int not between 1 and 20 then
+      raise exception '학번 %은(는) %학년 %반 학번이 아닙니다. (번호는 01~20)',
+        v_student_no, v_class.grade, v_class.class_no;
+    end if;
+
+    if coalesce(v_item ->> 'device', '') not in ('tablet', 'pen', 'keyboard', 'case') then
+      raise exception '%번째 문제 기기: 기기를 골라 주세요.', v_idx;
+    end if;
+    if coalesce(v_item ->> 'kind', '') not in ('broken', 'lost', 'check') then
+      raise exception '%번째 문제 기기: 상태를 골라 주세요.', v_idx;
+    end if;
+
+    v_desc := btrim(coalesce(v_item ->> 'description', ''), E' \t\r\n');
+    if char_length(v_desc) < 1 then
+      raise exception '%번째 문제 기기: 내용을 입력해 주세요.', v_idx;
+    end if;
+    if char_length(v_desc) > 200 then
+      raise exception '%번째 문제 기기: 내용은 200자 이내로 써 주세요.', v_idx;
+    end if;
+  end loop;
+
+  -- 5) 저장 (같은 회차에 다시 제출하면 새 내용으로 바꾼다)
+  insert into public.reports (inspection_id, class_id, no_issue, submitted_at)
+  values (v_inspection.id, v_class.id, p_no_issue, now())
+  on conflict (inspection_id, class_id)
+    do update set no_issue = excluded.no_issue, submitted_at = excluded.submitted_at
+  returning id, submitted_at into v_report_id, v_submitted_at;
+
+  delete from public.issues where report_id = v_report_id;
+
+  insert into public.issues (report_id, student_no, device, kind, description)
+  select v_report_id,
+         e ->> 'student_no',
+         e ->> 'device',
+         e ->> 'kind',
+         btrim(e ->> 'description', E' \t\r\n')
+  from jsonb_array_elements(v_issues) as e;
+
+  -- 6) 확인 문구용 정보
+  return jsonb_build_object(
+    'grade',            v_class.grade,
+    'class_no',         v_class.class_no,
+    'inspection_title', v_inspection.title,
+    'submitted_at',     v_submitted_at,
+    'issue_count',      v_count
+  );
+end;
+$$;
+
+-- 실행 권한: 모두에게서 뺀 뒤 anon·authenticated에게만 다시 준다
+revoke execute on function public.list_classes() from public, anon, authenticated;
+revoke execute on function public.submit_report(uuid, text, boolean, jsonb) from public, anon, authenticated;
+
+grant execute on function public.list_classes() to anon, authenticated;
+grant execute on function public.submit_report(uuid, text, boolean, jsonb) to anon, authenticated;
