@@ -2,13 +2,17 @@
 -- 월간 태블릿 점검 — 데이터베이스 구조 (테이블 4개, RLS, 함수)
 -- Supabase 대시보드 > SQL Editor 에 전체를 붙여 넣고 Run 하세요.
 -- 다시 실행해도 오류가 나지 않게 만들었습니다 (데이터는 지워지지 않음).
+--
+-- ⚠️ 이 파일은 "새로 설치할 때" 쓰는 최신 전체 구조입니다.
+--    이미 설치한 DB는 이 파일을 다시 실행하지 말고,
+--    supabase/migrations/ 의 파일을 번호 순서대로 (아직 안 한 것만) 실행하세요.
 -- =====================================================================
 
 -- ---------------------------------------------------------------------
 -- 1. 테이블
 -- ---------------------------------------------------------------------
 
--- 학급
+-- 학급: 1-1 ~ 3-10, 30자리 고정. 매년 담임 이름·학급 코드만 바꾼다.
 create table if not exists public.classes (
   id            uuid primary key default gen_random_uuid(),
   grade         smallint not null check (grade between 1 and 3),
@@ -19,23 +23,30 @@ create table if not exists public.classes (
   unique (grade, class_no)
 );
 
--- 점검 회차 (예: "2026년 12월")
+-- 점검 회차: 연도·월로 관리, 같은 달은 하나만. 제목은 자동 (예: "2026년 12월")
 create table if not exists public.inspections (
   id         uuid primary key default gen_random_uuid(),
-  title      text not null check (char_length(btrim(title)) between 1 and 30),
+  year       smallint not null,
+  month      smallint not null,
+  title      text generated always as (year::text || '년 ' || month::text || '월') stored,
   is_open    boolean not null default false,
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  constraint inspections_year_check check (year between 2020 and 2100),
+  constraint inspections_month_check check (month between 1 and 12),
+  constraint inspections_year_month_key unique (year, month)
 );
 
 -- 열린 회차는 동시에 하나만
 create unique index if not exists inspections_only_one_open
   on public.inspections ((true)) where is_open;
 
--- 학급 제출 (회차마다 학급당 하나)
+-- 학급 제출 (회차마다 학급당 하나). 제출 기록이 있는 학급은 지울 수 없다.
 create table if not exists public.reports (
   id            uuid primary key default gen_random_uuid(),
   inspection_id uuid not null references public.inspections (id) on delete cascade,
-  class_id      uuid not null references public.classes (id) on delete cascade,
+  class_id      uuid not null,
+  constraint reports_class_id_fkey
+    foreign key (class_id) references public.classes (id) on delete restrict,
   no_issue      boolean not null,
   submitted_at  timestamptz not null default now(),
   unique (inspection_id, class_id)
@@ -94,9 +105,17 @@ alter table public.issues      enable row level security;
 revoke all on table public.classes, public.inspections, public.reports, public.issues
   from anon;
 
-grant select, insert, update, delete
-  on table public.classes, public.inspections, public.reports, public.issues
-  to authenticated;
+-- 관리자 권한
+--   classes: 읽기 + 담임 이름·학급 코드 수정만 (추가·삭제·학년/반 변경 불가)
+--   inspections: 읽기·추가·수정 (삭제 불가 — 지난 기록 보호)
+--   reports, issues: 읽기·추가·수정·삭제
+revoke all on table public.classes, public.inspections, public.reports, public.issues
+  from authenticated;
+
+grant select on table public.classes to authenticated;
+grant update (homeroom_name, access_code) on table public.classes to authenticated;
+grant select, insert, update on table public.inspections to authenticated;
+grant select, insert, update, delete on table public.reports, public.issues to authenticated;
 
 drop policy if exists "관리자만 접근" on public.classes;
 create policy "관리자만 접근" on public.classes
@@ -261,3 +280,55 @@ revoke execute on function public.submit_report(uuid, text, boolean, jsonb) from
 
 grant execute on function public.list_classes() to anon, authenticated;
 grant execute on function public.submit_report(uuid, text, boolean, jsonb) to anon, authenticated;
+
+-- ---------------------------------------------------------------------
+-- 4. [다음 달 점검 열기] 함수 (로그인한 관리자만)
+--    - 가장 최근 회차의 다음 달을 만든다. 그 달이 이미 지났으면 이번 달(한국 시각).
+--    - 회차가 하나도 없으면 이번 달.
+--    - 열린 회차는 모두 닫고, 새 회차를 연다.
+--    - 이미 "이번 달 + 1달" 회차까지 있으면 거부한다.
+-- ---------------------------------------------------------------------
+create or replace function public.open_next_inspection()
+returns jsonb
+language plpgsql
+security invoker
+set search_path = public
+as $$
+declare
+  v_this_month date := date_trunc('month', (now() at time zone 'Asia/Seoul'))::date;
+  v_latest     date;
+  v_next       date;
+  v_row        public.inspections%rowtype;
+begin
+  select make_date(i.year, i.month, 1) into v_latest
+  from public.inspections i
+  order by i.year desc, i.month desc
+  limit 1;
+
+  if v_latest is null then
+    v_next := v_this_month;
+  else
+    v_next := greatest((v_latest + interval '1 month')::date, v_this_month);
+  end if;
+
+  if v_next > (v_this_month + interval '1 month')::date then
+    raise exception '이미 다음 달 점검까지 만들어져 있습니다.';
+  end if;
+
+  update public.inspections set is_open = false where is_open;
+
+  insert into public.inspections (year, month, is_open)
+  values (extract(year from v_next)::smallint, extract(month from v_next)::smallint, true)
+  returning * into v_row;
+
+  return jsonb_build_object(
+    'id',    v_row.id,
+    'year',  v_row.year,
+    'month', v_row.month,
+    'title', v_row.title
+  );
+end;
+$$;
+
+revoke execute on function public.open_next_inspection() from public, anon, authenticated;
+grant execute on function public.open_next_inspection() to authenticated;

@@ -20,6 +20,7 @@ from generate_series(1, 3) as g,
 on conflict (grade, class_no) do nothing;
 
 -- 열린 회차 1개 (이미 열린 회차가 있으면 만들지 않음)
-insert into public.inspections (title, is_open)
-select '2026년 12월', true
-where not exists (select 1 from public.inspections where is_open);
+insert into public.inspections (year, month, is_open)
+select 2026, 12, true
+where not exists (select 1 from public.inspections where is_open)
+on conflict (year, month) do nothing;
