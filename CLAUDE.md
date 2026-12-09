@@ -80,6 +80,7 @@
 ## 백엔드 규칙
 - 화면 코드에서 Supabase 테이블을 직접 바꾸지 않는다. **Route Handler(`app/api/...`)** 를 거친다.
   - 담임: `GET /api/classes`(학급 목록 + 열린 회차 제목: `{ classes, inspection: { title } | null }`), `POST /api/submit`
+  - 로그인: `POST /api/auth/login`(이메일+비밀번호, 세션 쿠키 저장), `POST /api/auth/logout`. 관리자 화면·API 보호는 `proxy.ts` + 각 API의 `requireAdmin()`(`lib/auth.ts`)
   - 관리자: `GET /api/admin/summary?inspection_id=`(없으면 열린 회차, 없으면 최근 회차), `GET /api/admin/issues`, `PATCH/DELETE /api/admin/issues/[id]`, `GET /api/admin/classes`, `PATCH /api/admin/classes/[id]`(담임 이름·학급 코드만), `GET /api/admin/inspections`(회차 목록, 최근 순), `POST /api/admin/inspections`(다음 달 점검 열기 = `open_next_inspection()`), `PATCH /api/admin/inspections/[id]`(열기/닫기)
   - Cron: `GET /api/keepalive` — Vercel Cron 전용. `Authorization: Bearer <CRON_SECRET>`이 맞을 때만 Supabase에 가벼운 조회(`list_classes` 1줄)를 하고, 아니면 401.
 - 관리자 API는 서버에서 로그인 여부를 확인하고, 아니면 401을 돌려준다.
