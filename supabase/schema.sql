@@ -134,8 +134,22 @@ create policy "관리자만 접근" on public.issues
   for all to authenticated using (true) with check (true);
 
 -- ---------------------------------------------------------------------
--- 3. 담임 제출용 함수 (anon은 이 두 함수만 실행할 수 있다)
+-- 3. 담임 제출용 함수 (anon은 이 세 함수만 실행할 수 있다)
 -- ---------------------------------------------------------------------
+
+-- 제출 화면 맨 위에 보일 열린 회차: year, month, title만 (없으면 빈 결과)
+create or replace function public.current_inspection()
+returns table (year smallint, month smallint, title text)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select i.year, i.month, i.title
+  from public.inspections i
+  where i.is_open
+  limit 1;
+$$;
 
 -- 제출 화면의 학급 목록: id, 학년, 반만 (학급 코드·담임 이름은 돌려주지 않음)
 create or replace function public.list_classes()
@@ -275,9 +289,11 @@ end;
 $$;
 
 -- 실행 권한: 모두에게서 뺀 뒤 anon·authenticated에게만 다시 준다
+revoke execute on function public.current_inspection() from public, anon, authenticated;
 revoke execute on function public.list_classes() from public, anon, authenticated;
 revoke execute on function public.submit_report(uuid, text, boolean, jsonb) from public, anon, authenticated;
 
+grant execute on function public.current_inspection() to anon, authenticated;
 grant execute on function public.list_classes() to anon, authenticated;
 grant execute on function public.submit_report(uuid, text, boolean, jsonb) to anon, authenticated;
 
