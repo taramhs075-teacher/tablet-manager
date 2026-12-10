@@ -62,7 +62,7 @@
 - 화면 표기: tablet=태블릿, pen=S펜, keyboard=키보드, case=케이스 / broken=파손·고장, lost=분실·부족, check=확인 요망 / received=접수, in_progress=처리 중, done=완료
 - 테이블·RLS·함수는 `supabase/schema.sql`에 모두 남긴다 (사용자가 Supabase SQL Editor에서 실행). 테스트용 가짜 데이터는 `supabase/seed.sql`에 따로 둔다.
 - **DB 변경 규칙**: 이미 실행한 DB는 `supabase/migrations/00N_설명.sql`에 번호 순서로 만든다. 데이터를 지우지 않고, `begin … commit`으로 묶고, 다시 실행해도 안전하게 쓴다. `schema.sql`은 항상 **새로 설치할 때 쓰는 최신 전체 구조**로 함께 고친다 (migration 적용 결과와 같은 구조).
-  - migration 목록: `001_yearly_inspections.sql` (회차 연도·월, 학급 고정, 다음 달 열기 함수), `002_current_inspection.sql` (익명용 열린 회차 제목 함수)
+  - migration 목록: `001_yearly_inspections.sql` (회차 연도·월, 학급 고정, 다음 달 열기 함수), `002_current_inspection.sql` (익명용 열린 회차 제목 함수), `003_security_hardening.sql` (학급 코드 확인을 마지막에·10분에 10번 틀리면 10분 잠금, issues·inspections 수정 칸 제한)
 - seed의 학급 코드는 **테스트용**(학년 두 자리 + 반 두 자리, 예: 1학년 1반 `0101`, 3학년 10반 `0310`)이다. 실제로 쓰기 전에 `/admin/settings`에서 모두 바꾼다.
 
 ## 보안 규칙 (반드시)

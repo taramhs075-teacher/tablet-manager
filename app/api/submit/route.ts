@@ -42,6 +42,12 @@ export async function POST(request: Request) {
       return Response.json({ error: "잠시 후 다시 시도해 주세요." }, { status: 500 });
     }
 
+    // 학급 코드가 틀렸거나 잠겼을 때 DB 함수는 예외 대신 { error }를 돌려준다 (실패 기록을 남기려고)
+    const maybeError = data as { error?: unknown } | null;
+    if (maybeError && typeof maybeError.error === "string") {
+      return Response.json({ error: maybeError.error }, { status: 400 });
+    }
+
     const r = data as SubmitResult;
     return Response.json({
       message: `${r.grade}학년 ${r.class_no}반 ${r.inspection_title} 점검 제출 완료`,
