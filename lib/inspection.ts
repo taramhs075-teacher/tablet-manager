@@ -19,6 +19,30 @@ export const KIND_LABELS: Record<Kind, string> = {
   check: "확인 요망",
 };
 
+export const ACTION_STATUSES = ["received", "in_progress", "done"] as const;
+export type ActionStatus = (typeof ACTION_STATUSES)[number];
+
+export const STATUS_LABELS: Record<ActionStatus, string> = {
+  received: "접수",
+  in_progress: "처리 중",
+  done: "완료",
+};
+
+export function isDevice(v: unknown): v is Device {
+  return typeof v === "string" && (DEVICES as readonly string[]).includes(v);
+}
+export function isKind(v: unknown): v is Kind {
+  return typeof v === "string" && (KINDS as readonly string[]).includes(v);
+}
+export function isActionStatus(v: unknown): v is ActionStatus {
+  return typeof v === "string" && (ACTION_STATUSES as readonly string[]).includes(v);
+}
+
+export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export const MAX_ACTION_NOTE = 200;
+export const MAX_HOMEROOM_NAME = 20;
+
 export const MAX_STUDENT_NO = 20;
 export const MAX_ISSUES = 50;
 export const MAX_DESCRIPTION = 200;
@@ -40,15 +64,6 @@ export type Submission = {
 /** 학번 = 학년 1자리 + 반 2자리 + 번호 2자리 (예: 2학년 3반 5번 → 20305) */
 export function makeStudentNo(grade: number, classNo: number, no: number): string {
   return `${grade}${String(classNo).padStart(2, "0")}${String(no).padStart(2, "0")}`;
-}
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function isDevice(v: unknown): v is Device {
-  return typeof v === "string" && (DEVICES as readonly string[]).includes(v);
-}
-function isKind(v: unknown): v is Kind {
-  return typeof v === "string" && (KINDS as readonly string[]).includes(v);
 }
 
 /**
@@ -117,6 +132,43 @@ export function validateSubmission(
     ok: true,
     value: { class_id: b.class_id, access_code: b.access_code, no_issue: b.no_issue, issues },
   };
+}
+
+/** "12월 8일 (화)" — 한국 시각 기준 */
+export function formatKoreanDate(iso: string): string {
+  const parts = new Intl.DateTimeFormat("ko-KR", {
+    timeZone: "Asia/Seoul",
+    month: "numeric",
+    day: "numeric",
+    weekday: "short",
+  }).formatToParts(new Date(iso));
+  const get = (t: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === t)?.value ?? "";
+  return `${get("month")}월 ${get("day")}일 (${get("weekday")})`;
+}
+
+export type YearMonth = { year: number; month: number };
+
+/**
+ * [다음 달 점검 열기]로 만들어질 달 (확인 창 문구용).
+ * DB 함수 open_next_inspection()과 같은 규칙: 가장 최근 회차의 다음 달, 그 달이 이미 지났으면 이번 달(한국 시각).
+ * 회차가 없으면 이번 달. 실제로 만드는 것은 DB 함수가 한다.
+ */
+export function nextInspectionMonth(latest: YearMonth | null, now: Date): YearMonth {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Seoul",
+    year: "numeric",
+    month: "numeric",
+  }).formatToParts(now);
+  const thisYear = Number(parts.find((p) => p.type === "year")?.value);
+  const thisMonth = Number(parts.find((p) => p.type === "month")?.value);
+  const thisIndex = thisYear * 12 + (thisMonth - 1);
+
+  const nextIndex = latest ? Math.max(latest.year * 12 + latest.month, thisIndex) : thisIndex;
+  return { year: Math.floor(nextIndex / 12), month: (nextIndex % 12) + 1 };
+}
+
+export function yearMonthTitle({ year, month }: YearMonth): string {
+  return `${year}년 ${month}월`;
 }
 
 /** "12월 9일 (수) 오후 3:20" — 한국 시각 기준 */
