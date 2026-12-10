@@ -1,5 +1,6 @@
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
+import { io } from "next/cache";
 
 /**
  * Route Handler(app/api/...)에서 쓰는 Supabase 클라이언트.
@@ -7,6 +8,9 @@ import { cookies } from "next/headers";
  * - 로그인한 관리자의 세션 쿠키가 있으면 그 권한(authenticated)으로, 없으면 anon 권한으로 동작한다.
  */
 export async function createClient() {
+  // Cache Components: 여기부터는 요청 때 실행한다 (Supabase가 안에서 Date.now()를 써서 미리 만들 수 없음)
+  await io();
+
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
